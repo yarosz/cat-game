@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cats Making Ice Cream</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Courier New', monospace;
+            overflow: hidden;
+        }
+
+        #gameContainer {
+            background: #2a2a2a;
+            border: 8px solid #1a1a1a;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+            position: relative;
+        }
+
+        canvas {
+            display: block;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: #fff;
+            font-size: 20px;
+            text-shadow: 2px 2px 0px #000;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #shop {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(0,0,0,0.8);
+            padding: 15px;
+            border-radius: 5px;
+            color: #fff;
+            font-size: 14px;
+            max-width: 250px;
+            max-height: 500px;
+            overflow-y: auto;
+        }
+
+        .shop-item {
+            margin: 8px 0;
+            padding: 8px;
+            background: rgba(255,255,255,0.1);
+            border-radius: 3px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .shop-item:hover {
+            background: rgba(255,255,255,0.2);
+            transform: translateX(5px);
+        }
+
+        .shop-item.owned {
+            background: rgba(0,255,0,0.2);
+            cursor: default;
+        }
+
+        .shop-item.owned:hover {
+            transform: none;
+        }
+
+        .shop-item.cant-afford {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        h3 {
+            margin-bottom: 10px;
+            color: #ffeb3b;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        <div id="ui">
+            <div>💰 $<span id="money">0</span></div>
+        </div>
+        <div id="shop">
+            <h3>🛍️ SHOP</h3>
+            <div id="shopItems"></div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Game state
+        const game = {
+            money: 0,
+            holding: false,
+            fillAmount: 0,
+            targetAmount: 0,
+            currentCustomer: null,
+            customerTimer: 0,
+            feedback: null,
+            feedbackTimer: 0,
+            ownedFlavors: ['vanilla'],
+            ownedToppings: [],
+            currentOrder: null,
+            coneY: 400,
+            iceCreamHeight: 0,
+            particles: []
+        };
+
+        // Shop items
+        const shopItems = [
+            { id: 'chocolate', type: 'flavor', name: 'Chocolate', price: 50, owned: false },
+            { id: 'strawberry', type: 'flavor', name: 'Strawberry', price: 100, owned: false },
+            { id: 'mint', type: 'flavor', name: 'Mint', price: 200, owned: false },
+            { id: 'bubblegum', type: 'flavor', name: 'Bubblegum', price: 400, owned: false },
+            { id: 'sprinkles', type: 'topping', name: 'Sprinkles', price: 75, owned: false },
+            { id: 'cherry', type: 'topping', name: 'Cherry', price: 150, owned: false },
+            { id: 'chocolate-chips', type: 'topping', name: 'Choc Chips', price: 250, owned: false },
+            { id: 'caramel', type: 'topping', name: 'Caramel', price: 500, owned: false }
+        ];
+
+        // Cat names for variety
+        const catNames = ['Whiskers', 'Mittens', 'Shadow', 'Luna', 'Simba', 'Oliver', 'Felix', 'Nala'];
+
+        // Colors for flavors
+        const flavorColors = {
+            vanilla: '#FFF8DC',
+            chocolate: '#8B4513',
+            strawberry: '#FFB6C1',
+            mint: '#98FF98',
+            bubblegum: '#FFC0CB'
+        };
+
+        // Particle system
+        class Particle {
+            constructor(x, y, color, text = null) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 4;
+                this.vy = -Math.random() * 5 - 2;
+                this.life = 60;
+                this.color = color;
+                this.text = text;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.2;
+                this.life--;
+            }
+
+            draw() {
+                if (this.text) {
+                    ctx.globalAlpha = this.life / 60;
+                    ctx.fillStyle = this.color;
+                    ctx.font = 'bold 24px Courier New';
+                    ctx.fillText(this.text, this.x, this.y);
+                    ctx.globalAlpha = 1;
+                } else {
+                    ctx.fillStyle = this.color;
+                    ctx.fillRect(this.x, this.y, 4, 4);
+                }
+            }
+        }
+
+        // Initialize shop UI
+        function updateShopUI() {
+            const shopContainer = document.getElementById('shopItems');
+            shopContainer.innerHTML = '';
+
+            shopItems.forEach(item => {
+                const div = document.createElement('div');
+                div.className = 'shop-item';
+
+                if (item.owned) {
+                    div.classList.add('owned');
+                    div.innerHTML = `${item.name} ✓`;
+                } else {
+                    if (game.money < item.price) {
+                        div.classList.add('cant-afford');
+                    }
+                    div.innerHTML = `${item.name}<br>$${item.price}`;
+                    div.onclick = () => buyItem(item);
+                }
+
+                shopContainer.appendChild(div);
+            });
+        }
+
+        function buyItem(item) {
+            if (item.owned || game.money < item.price) return;
+
+            game.money -= item.price;
+            item.owned = true;
+
+            if (item.type === 'flavor') {
+                game.ownedFlavors.push(item.id);
+            } else {
+                game.ownedToppings.push(item.id);
+            }
+
+            updateMoneyUI();
+            updateShopUI();
+
+            // Celebration particles
+            for (let i = 0; i < 20; i++) {
+                game.particles.push(new Particle(700, 100, '#FFD700'));
+            }
+        }
+
+        function updateMoneyUI() {
+            document.getElementById('money').textContent = game.money;
+        }
+
+        // Draw functions
+        function drawBackground() {
+            // Sky
+            ctx.fillStyle = '#87CEEB';
+            ctx.fillRect(0, 0, 800, 300);
+
+            // Ground
+            ctx.fillStyle = '#90EE90';
+            ctx.fillRect(0, 300, 800, 300);
+
+            // Counter
+            ctx.fillStyle = '#8B4513';
+            ctx.fillRect(0, 280, 800, 30);
+            ctx.fillStyle = '#D2691E';
+            ctx.fillRect(0, 280, 800, 10);
+        }
+
+        function drawCat(x, y) {
+            if (!game.currentCustomer) return;
+
+            const isAngry = game.feedback === 'bad';
+
+            // Body
+            ctx.fillStyle = game.currentCustomer.color;
+            ctx.fillRect(x, y + 40, 60, 60);
+
+            // Head
+            ctx.fillRect(x + 10, y, 40, 40);
+
+            // Ears
+            ctx.fillRect(x + 5, y - 10, 15, 15);
+            ctx.fillRect(x + 40, y - 10, 15, 15);
+
+            // Eyes
+            ctx.fillStyle = isAngry ? '#FF0000' : '#000';
+            ctx.fillRect(x + 18, y + 15, 8, 8);
+            ctx.fillRect(x + 34, y + 15, 8, 8);
+
+            // Mouth (happy or angry)
+            if (isAngry) {
+                ctx.fillRect(x + 20, y + 30, 20, 4);
+            } else {
+                ctx.fillRect(x + 25, y + 28, 10, 4);
+                ctx.fillRect(x + 20, y + 32, 4, 4);
+                ctx.fillRect(x + 36, y + 32, 4, 4);
+            }
+
+            // Paws
+            ctx.fillRect(x + 5, y + 95, 15, 15);
+            ctx.fillRect(x + 40, y + 95, 15, 15);
+        }
+
+        function drawMachine() {
+            // Machine body
+            ctx.fillStyle = '#C0C0C0';
+            ctx.fillRect(350, 150, 100, 120);
+
+            // Machine details
+            ctx.fillStyle = '#808080';
+            ctx.fillRect(360, 160, 80, 30);
+
+            // Dispenser
+            ctx.fillStyle = '#A9A9A9';
+            ctx.fillRect(385, 270, 30, 40);
+
+            // Nozzle
+            ctx.fillStyle = '#696969';
+            ctx.fillRect(390, 310, 20, 20);
+        }
+
+        function drawCone() {
+            // Cone
+            ctx.fillStyle = '#D2691E';
+            ctx.beginPath();
+            ctx.moveTo(370, 400);
+            ctx.lineTo(430, 400);
+            ctx.lineTo(400, 480);
+            ctx.closePath();
+            ctx.fill();
+
+            // Cone pattern
+            ctx.strokeStyle = '#8B4513';
+            ctx.lineWidth = 2;
+            for (let i = 0; i < 5; i++) {
+                ctx.beginPath();
+                ctx.moveTo(370 + i * 12, 400 + i * 16);
+                ctx.lineTo(430 - i * 12, 400 + i * 16);
+                ctx.stroke();
+            }
+
+            // Ice cream (if any)
+            if (game.iceCreamHeight > 0) {
+                const flavor = game.currentOrder ? game.currentOrder.flavor : 'vanilla';
+                ctx.fillStyle = flavorColors[flavor] || flavorColors.vanilla;
+
+                // Draw ice cream scoops
+                const maxHeight = game.iceCreamHeight;
+                for (let h = 0; h < maxHeight; h += 10) {
+                    const y = 400 - h;
+                    const width = 60 - (h / maxHeight) * 20;
+                    ctx.beginPath();
+                    ctx.arc(400, y, width / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        }
+
+        function drawFillMeter() {
+            if (!game.currentCustomer) return;
+
+            const meterX = 500;
+            const meterY = 200;
+            const meterWidth = 40;
+            const meterHeight = 200;
+
+            // Meter background
+            ctx.fillStyle = '#333';
+            ctx.fillRect(meterX, meterY, meterWidth, meterHeight);
+
+            // Target line
+            const targetY = meterY + meterHeight - game.targetAmount;
+            ctx.fillStyle = '#00FF00';
+            ctx.fillRect(meterX - 10, targetY - 2, meterWidth + 20, 4);
+
+            // Target zone (tolerance)
+            ctx.fillStyle = 'rgba(0, 255, 0, 0.2)';
+            ctx.fillRect(meterX, targetY - 15, meterWidth, 30);
+
+            // Current fill
+            const fillHeight = (game.fillAmount / 100) * meterHeight;
+            ctx.fillStyle = '#4FC3F7';
+            ctx.fillRect(meterX, meterY + meterHeight - fillHeight, meterWidth, fillHeight);
+
+            // Border
+            ctx.strokeStyle = '#FFF';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(meterX, meterY, meterWidth, meterHeight);
+
+            // Labels
+            ctx.fillStyle = '#FFF';
+            ctx.font = '14px Courier New';
+            ctx.fillText('TARGET', meterX - 10, meterY - 10);
+        }
+
+        function drawOrderBubble() {
+            if (!game.currentOrder) return;
+
+            const bubbleX = 50;
+            const bubbleY = 80;
+
+            // Speech bubble
+            ctx.fillStyle = '#FFF';
+            ctx.fillRect(bubbleX, bubbleY, 140, 80);
+            ctx.beginPath();
+            ctx.moveTo(bubbleX + 20, bubbleY + 80);
+            ctx.lineTo(bubbleX + 30, bubbleY + 100);
+            ctx.lineTo(bubbleX + 40, bubbleY + 80);
+            ctx.fill();
+
+            // Border
+            ctx.strokeStyle = '#000';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(bubbleX, bubbleY, 140, 80);
+
+            // Order text
+            ctx.fillStyle = '#000';
+            ctx.font = '12px Courier New';
+            ctx.fillText(`I want:`, bubbleX + 10, bubbleY + 20);
+            ctx.font = 'bold 14px Courier New';
+            ctx.fillText(game.currentOrder.flavor.toUpperCase(), bubbleX + 10, bubbleY + 40);
+
+            if (game.currentOrder.topping) {
+                ctx.font = '12px Courier New';
+                ctx.fillText(`+ ${game.currentOrder.topping}`, bubbleX + 10, bubbleY + 60);
+            }
+        }
+
+        function drawFeedback() {
+            if (!game.feedback || game.feedbackTimer <= 0) return;
+
+            const alpha = Math.min(1, game.feedbackTimer / 30);
+            ctx.globalAlpha = alpha;
+
+            ctx.font = 'bold 48px Courier New';
+            ctx.textAlign = 'center';
+
+            if (game.feedback === 'perfect') {
+                ctx.fillStyle = '#FFD700';
+                ctx.fillText('PERFECT!', 400, 250);
+                ctx.fillStyle = '#00FF00';
+                ctx.font = 'bold 36px Courier New';
+                ctx.fillText('+$100 TIP!', 400, 290);
+            } else if (game.feedback === 'good') {
+                ctx.fillStyle = '#90EE90';
+                ctx.fillText('GOOD!', 400, 250);
+                ctx.fillStyle = '#FFF';
+                ctx.font = 'bold 24px Courier New';
+                ctx.fillText('+$20', 400, 285);
+            } else if (game.feedback === 'bad') {
+                ctx.fillStyle = '#FF0000';
+                ctx.fillText('TERRIBLE!', 400, 250);
+                ctx.font = 'bold 24px Courier New';
+                ctx.fillText('No tip!', 400, 285);
+            }
+
+            ctx.globalAlpha = 1;
+            ctx.textAlign = 'left';
+        }
+
+        function drawInstructions() {
+            if (game.currentCustomer && !game.holding && game.iceCreamHeight === 0) {
+                ctx.fillStyle = '#FFF';
+                ctx.font = 'bold 20px Courier New';
+                ctx.textAlign = 'center';
+                ctx.fillText('HOLD SPACE to dispense ice cream!', 400, 550);
+                ctx.font = '16px Courier New';
+                ctx.fillText('Release when meter hits the green line!', 400, 575);
+                ctx.textAlign = 'left';
+            }
+        }
+
+        // Game logic
+        function spawnCustomer() {
+            const availableFlavors = game.ownedFlavors;
+            const availableToppings = game.ownedToppings.length > 0 ?
+                [...game.ownedToppings, null] : [null]; // null = no topping
+
+            const randomFlavor = availableFlavors[Math.floor(Math.random() * availableFlavors.length)];
+            const randomTopping = availableToppings[Math.floor(Math.random() * availableToppings.length)];
+            const randomName = catNames[Math.floor(Math.random() * catNames.length)];
+
+            const colors = ['#FF8C00', '#808080', '#000000', '#FFFFFF', '#8B4513'];
+            const randomColor = colors[Math.floor(Math.random() * colors.length)];
+
+            game.currentCustomer = {
+                name: randomName,
+                color: randomColor
+            };
+
+            game.currentOrder = {
+                flavor: randomFlavor,
+                topping: randomTopping
+            };
+
+            game.targetAmount = 30 + Math.random() * 50; // Random target between 30-80
+            game.fillAmount = 0;
+            game.iceCreamHeight = 0;
+            game.feedback = null;
+        }
+
+        function checkOrder() {
+            const difference = Math.abs(game.fillAmount - game.targetAmount);
+
+            let reward = 0;
+            if (difference < 5) {
+                game.feedback = 'perfect';
+                reward = 100;
+                // Perfect particles
+                for (let i = 0; i < 30; i++) {
+                    game.particles.push(new Particle(400, 300, '#FFD700'));
+                }
+                game.particles.push(new Particle(400, 200, '#FFD700', '+$100'));
+            } else if (difference < 15) {
+                game.feedback = 'good';
+                reward = 20;
+                game.particles.push(new Particle(400, 200, '#90EE90', '+$20'));
+            } else {
+                game.feedback = 'bad';
+                reward = 0;
+                // Angry particles
+                for (let i = 0; i < 10; i++) {
+                    game.particles.push(new Particle(100, 200, '#FF0000'));
+                }
+            }
+
+            game.money += reward;
+            updateMoneyUI();
+            updateShopUI();
+
+            game.feedbackTimer = 90;
+            game.customerTimer = 120; // Time before next customer
+        }
+
+        // Update loop
+        function update() {
+            // Update particles
+            game.particles = game.particles.filter(p => {
+                p.update();
+                return p.life > 0;
+            });
+
+            // Update feedback timer
+            if (game.feedbackTimer > 0) {
+                game.feedbackTimer--;
+                if (game.feedbackTimer === 0) {
+                    game.currentCustomer = null;
+                    game.currentOrder = null;
+                }
+            }
+
+            // Update customer timer
+            if (game.customerTimer > 0) {
+                game.customerTimer--;
+                if (game.customerTimer === 0 && !game.currentCustomer) {
+                    spawnCustomer();
+                }
+            }
+
+            // Spawn first customer
+            if (!game.currentCustomer && game.customerTimer === 0 && !game.feedback) {
+                spawnCustomer();
+            }
+
+            // Update fill amount if holding
+            if (game.holding && game.currentCustomer) {
+                game.fillAmount = Math.min(100, game.fillAmount + 1.5);
+                game.iceCreamHeight = (game.fillAmount / 100) * 120;
+
+                // Dispensing particles
+                if (Math.random() > 0.7) {
+                    const flavor = game.currentOrder.flavor;
+                    game.particles.push(new Particle(
+                        400 + (Math.random() - 0.5) * 20,
+                        330,
+                        flavorColors[flavor] || flavorColors.vanilla
+                    ));
+                }
+            }
+        }
+
+        // Draw loop
+        function draw() {
+            drawBackground();
+            drawMachine();
+            drawCone();
+            drawCat(80, 150);
+            drawOrderBubble();
+            drawFillMeter();
+            drawFeedback();
+            drawInstructions();
+
+            // Draw particles
+            game.particles.forEach(p => p.draw());
+        }
+
+        // Game loop
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Input handling
+        let spacePressed = false;
+
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' && !spacePressed) {
+                spacePressed = true;
+                if (game.currentCustomer && !game.feedback) {
+                    game.holding = true;
+                }
+                e.preventDefault();
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') {
+                spacePressed = false;
+                if (game.holding) {
+                    game.holding = false;
+                    if (game.currentCustomer) {
+                        checkOrder();
+                    }
+                }
+                e.preventDefault();
+            }
+        });
+
+        // Mouse/touch controls for mobile
+        canvas.addEventListener('mousedown', (e) => {
+            if (game.currentCustomer && !game.feedback) {
+                game.holding = true;
+            }
+        });
+
+        canvas.addEventListener('mouseup', (e) => {
+            if (game.holding) {
+                game.holding = false;
+                if (game.currentCustomer) {
+                    checkOrder();
+                }
+            }
+        });
+
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if (game.currentCustomer && !game.feedback) {
+                game.holding = true;
+            }
+        });
+
+        canvas.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            if (game.holding) {
+                game.holding = false;
+                if (game.currentCustomer) {
+                    checkOrder();
+                }
+            }
+        });
+
+        // Initialize
+        updateMoneyUI();
+        updateShopUI();
+        gameLoop();
+    </script>
+</body>
+</html>
